@@ -23,12 +23,30 @@ router.get("/profile", (request, response) => {
 });
 
 router.put("/profile", async (request, response) => {
-  const { name, currency, monthlyIncome, avatar } = request.body;
+  const { name, email, currency, monthlyIncome, avatar } = request.body;
   const normalizedName = typeof name === "string" ? name.trim() : "";
+  const normalizedEmail = typeof email === "string"
+    ? email.trim().toLowerCase()
+    : email === undefined
+      ? request.user.email
+      : "";
   const income = Number(monthlyIncome);
   const incomeCents = Math.round((income + Number.EPSILON) * 100);
   if (normalizedName.length < 1 || normalizedName.length > 80) {
     return response.status(400).json({ message: "Name must be between 1 and 80 characters." });
+  }
+  if (
+    normalizedEmail.length > 254 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)
+  ) {
+    return response.status(400).json({ message: "Enter a valid email address." });
+  }
+  const existingUser = await User.exists({
+    email: normalizedEmail,
+    _id: { $ne: request.user._id },
+  });
+  if (existingUser) {
+    return response.status(409).json({ message: "An account with that email already exists." });
   }
   if (!supportedCurrencies.includes(currency)) {
     return response.status(400).json({ message: "Choose a supported currency." });
@@ -42,15 +60,24 @@ router.put("/profile", async (request, response) => {
 
   const updates = {
     name: normalizedName,
+    email: normalizedEmail,
     currency,
     monthlyIncomeCents: incomeCents,
   };
   if (avatar !== undefined) updates.avatar = avatar;
-  const user = await User.findByIdAndUpdate(
-    request.user._id,
-    { $set: updates },
-    { new: true, runValidators: true },
-  );
+  let user;
+  try {
+    user = await User.findByIdAndUpdate(
+      request.user._id,
+      { $set: updates },
+      { new: true, runValidators: true },
+    );
+  } catch (error) {
+    if (error?.code === 11000 && (error.keyPattern?.email || error.keyValue?.email)) {
+      return response.status(409).json({ message: "An account with that email already exists." });
+    }
+    throw error;
+  }
   response.json({ profile: profileResponse(user) });
 });
 

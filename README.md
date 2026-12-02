@@ -22,7 +22,9 @@ cd backend
 npm ci
 ```
 
-Copy `backend/.env.example` to `backend/.env`, then set `MONGODB_URI` to your MongoDB connection string. For local development, the example values use port `4000` and frontend origin `http://localhost:3000`.
+Copy `backend/.env.example` to `backend/.env`, then set `MONGODB_URI` to your MongoDB connection string. To enable Google sign-in, create an OAuth 2.0 Web application client in Google Cloud and set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Register `http://localhost:4000/api/auth/google/callback` as an authorized redirect URI and use it for `GOOGLE_CALLBACK_URL`. For local development, the example values use port `4000` and frontend origin `http://localhost:3000`.
+
+To require a Google reCAPTCHA v2 checkbox at signup, register a reCAPTCHA v2 Checkbox site in Google reCAPTCHA and add `localhost` as an allowed domain. Set its secret as `RECAPTCHA_SECRET_KEY` in `backend/.env` and its site key as `NEXT_PUBLIC_RECAPTCHA_SITE_KEY` in `frontend/.env.local`. Add your production domain to the reCAPTCHA site and set the matching keys in your deployment environment.
 
 In one terminal, start the API:
 

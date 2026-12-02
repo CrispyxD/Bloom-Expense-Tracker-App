@@ -325,7 +325,15 @@ export default function ProfilePage() {
           </label>
           <label>
             EMAIL ADDRESS
-            <input type="email" value={profile.email} readOnly />
+            <input
+              key={profile.email}
+              name="email"
+              type="email"
+              autoComplete="email"
+              maxLength={254}
+              defaultValue={profile.email}
+              required
+            />
           </label>
           <label>
             PREFERRED CURRENCY

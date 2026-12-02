@@ -2,6 +2,7 @@
 
 import { usePathname, useRouter } from "next/navigation";
 import Image from "next/image";
+import Script from "next/script";
 import { toast } from "sonner";
 import { AnimatePresence, motion, MotionConfig } from "framer-motion";
 import {
@@ -17,6 +18,26 @@ import {
   useRef,
   useState,
 } from "react";
+
+type GoogleRecaptchaApi = {
+  ready: (callback: () => void) => void;
+  render: (
+    container: HTMLElement,
+    options: {
+      sitekey: string;
+      callback: (token: string) => void;
+      "expired-callback": () => void;
+      "error-callback": () => void;
+    },
+  ) => number;
+  reset: (widgetId?: number) => void;
+};
+
+declare global {
+  interface Window {
+    grecaptcha?: GoogleRecaptchaApi;
+  }
+}
 
 type TransactionType = "income" | "expense";
 type Transaction = {
@@ -123,6 +144,67 @@ export function useDashboard() {
   return context;
 }
 
+function clearGoogleAuthError() {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("google_error")) return;
+  url.searchParams.delete("google_error");
+  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
+function GoogleRecaptcha({
+  siteKey,
+  resetVersion,
+  onToken,
+}: {
+  siteKey: string;
+  resetVersion: number;
+  onToken: (token: string) => void;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const widgetIdRef = useRef<number | null>(null);
+  const [scriptReady, setScriptReady] = useState(false);
+
+  useEffect(() => {
+    const captcha = window.grecaptcha;
+    const container = containerRef.current;
+    if (!scriptReady || !captcha || !container || widgetIdRef.current !== null) return;
+
+    let active = true;
+    captcha.ready(() => {
+      if (!active || !containerRef.current || widgetIdRef.current !== null) return;
+      widgetIdRef.current = captcha.render(container, {
+        sitekey: siteKey,
+        callback: onToken,
+        "expired-callback": () => onToken(""),
+        "error-callback": () => onToken(""),
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [onToken, scriptReady, siteKey]);
+
+  useEffect(() => {
+    if (resetVersion === 0 || widgetIdRef.current === null) return;
+    window.grecaptcha?.reset(widgetIdRef.current);
+    onToken("");
+  }, [onToken, resetVersion]);
+
+  return (
+    <div className="grid gap-2">
+      <Script
+        src="https://www.google.com/recaptcha/api.js?render=explicit"
+        strategy="afterInteractive"
+        onReady={() => setScriptReady(true)}
+      />
+      <p className="text-xs text-slate-500">Complete this check to create your account.</p>
+      <div className="w-full overflow-x-auto">
+        <div ref={containerRef} />
+      </div>
+    </div>
+  );
+}
+
 class ApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
@@ -155,6 +237,7 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
+const RECAPTCHA_SITE_KEY = process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY?.trim() ?? "";
 export const categories = [
   "Food & drink",
   "Shopping",
@@ -345,6 +428,8 @@ export default function DashboardApp({ children }: { children: ReactNode }) {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [authForm, setAuthForm] = useState({ name: "", email: "", password: "" });
+  const [recaptchaToken, setRecaptchaToken] = useState("");
+  const [recaptchaResetVersion, setRecaptchaResetVersion] = useState(0);
   const [showPassword, setShowPassword] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState("");
@@ -651,13 +736,19 @@ export default function DashboardApp({ children }: { children: ReactNode }) {
 
   async function submitAuth(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    clearGoogleAuthError();
+    const registering = authMode === "register";
+    if (registering && !recaptchaToken) {
+      setAuthError("Complete the reCAPTCHA check before creating an account.");
+      return;
+    }
     setAuthLoading(true);
     setAuthError("");
     setApiError("");
     try {
-      const path = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
-      const body = authMode === "register"
-        ? authForm
+      const path = registering ? "/api/auth/register" : "/api/auth/login";
+      const body = registering
+        ? { ...authForm, recaptchaToken }
         : { email: authForm.email, password: authForm.password };
       const result = await apiRequest<{ user: Profile }>(path, {
         method: "POST",
@@ -674,6 +765,10 @@ export default function DashboardApp({ children }: { children: ReactNode }) {
       setAuthError(error instanceof Error ? error.message : "Could not sign in.");
     } finally {
       setAuthLoading(false);
+      if (registering) {
+        setRecaptchaToken("");
+        setRecaptchaResetVersion((version) => version + 1);
+      }
     }
   }
 
@@ -820,11 +915,14 @@ export default function DashboardApp({ children }: { children: ReactNode }) {
 
   async function saveProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    const email = formData.get("email");
     try {
       const result = await apiRequest<{ profile: Profile }>("/api/profile", {
         method: "PUT",
         body: JSON.stringify({
           name: profile.name,
+          email: typeof email === "string" ? email : profile.email,
           currency: profile.currency,
           monthlyIncome: profile.monthlyIncome,
           avatar: profile.avatar,
@@ -946,6 +1044,10 @@ export default function DashboardApp({ children }: { children: ReactNode }) {
     note: "",
     holiday: false,
   };
+  const googleAuthError = typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).has("google_error")
+    ? "Google sign-in could not be completed. Please try again."
+    : "";
 
   if (!authReady || (isAuthenticated && dataLoading)) {
     return (
@@ -992,8 +1094,8 @@ export default function DashboardApp({ children }: { children: ReactNode }) {
             <p className="mb-2 text-[10px] font-bold tracking-[1.2px] text-violet-600 dark:text-violet-300 ">{authMode === "register" ? "A FRESH START" : "WELCOME BACK"}</p>
             <h1>{authMode === "register" ? "Make space for what matters." : "Your money, in balance."}</h1>
             <p className="mb-6 text-center text-sm text-slate-500 ">{authMode === "register" ? "Create your private account and start your money journey." : "Sign in to pick up right where you left off."}</p>
-            {(apiError || authError) && <div className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700 " role="alert">{authError || apiError}</div>}
-            <form className="grid gap-4 [&_label]:grid [&_label]:gap-2 [&_label]:text-xs [&_label]:font-semibold [&_label]:text-slate-600 [&_input]:rounded-lg [&_input]:border [&_input]:border-slate-200 [&_input]:bg-white [&_input]:px-3 [&_input]:py-2.5 [&_input]:text-sm dark:[&_input]:border-slate-700 dark:[&_input]:bg-slate-900 " onSubmit={submitAuth}>
+            {(apiError || authError || googleAuthError) && <div className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700 " role="alert">{authError || apiError || googleAuthError}</div>}
+            <form className="grid gap-4 [&_label]:grid [&_label]:gap-2 [&_label]:text-xs [&_label]:font-semibold [&_label]:text-slate-600 [&_input]:rounded-lg [&_input]:border [&_input]:border-slate-200 [&_input]:bg-white [&_input]:px-3 [&_input]:py-2.5 [&_input]:text-sm dark:[&_label]:text-slate-300 dark:[&_input]:border-slate-700 dark:[&_input]:bg-slate-900 " onSubmit={submitAuth}>
               {authMode === "register" && <label>FULL NAME<input autoComplete="name" value={authForm.name} onChange={(event) => setAuthForm({ ...authForm, name: event.target.value })} minLength={1} maxLength={80} required /></label>}
               <label>EMAIL ADDRESS<input type="email" autoComplete="email" value={authForm.email} onChange={(event) => setAuthForm({ ...authForm, email: event.target.value })} maxLength={254} required /></label>
               <label>PASSWORD
@@ -1005,9 +1107,34 @@ export default function DashboardApp({ children }: { children: ReactNode }) {
                 </div>
                 <small>{authMode === "register" ? "Use at least 8 characters." : "At least 8 characters."}</small>
               </label>
-              <button className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-violet-700 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-60 max-[620px]:min-h-9 max-[620px]:gap-1 max-[620px]:px-2.5 max-[620px]:text-[10px] w-full justify-center " type="submit" disabled={authLoading}>{authLoading ? "Please wait…" : authMode === "register" ? "Create account" : "Sign in"}</button>
+              {authMode === "register" && (
+                RECAPTCHA_SITE_KEY ? (
+                  <GoogleRecaptcha
+                    siteKey={RECAPTCHA_SITE_KEY}
+                    resetVersion={recaptchaResetVersion}
+                    onToken={setRecaptchaToken}
+                  />
+                ) : (
+                  <p className="text-sm text-rose-700" role="alert">
+                    Signup verification is not configured. Add NEXT_PUBLIC_RECAPTCHA_SITE_KEY to frontend/.env.local.
+                  </p>
+                )
+              )}
+              <button className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-violet-700 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-60 max-[620px]:min-h-9 max-[620px]:gap-1 max-[620px]:px-2.5 max-[620px]:text-[10px] w-full justify-center " type="submit" disabled={authLoading || (authMode === "register" && (!RECAPTCHA_SITE_KEY || !recaptchaToken))}>{authLoading ? "Please wait…" : authMode === "register" ? "Create account" : "Sign in"}</button>
             </form>
-            <p className="mt-5 text-center text-xs text-violet-700 dark:text-violet-300 ">{authMode === "register" ? "Already have an account?" : "New to Bloom?"}{" "}<button onClick={() => { setAuthMode(authMode === "register" ? "login" : "register"); setShowPassword(false); setAuthError(""); }}>{authMode === "register" ? "Sign in" : "Create an account"}</button></p>
+            <div className="my-5 flex items-center gap-3 text-[11px] font-medium text-slate-400">
+              <span className="h-px flex-1 bg-slate-200 dark:bg-slate-700" />
+              OR
+              <span className="h-px flex-1 bg-slate-200 dark:bg-slate-700" />
+            </div>
+            <a
+              className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 active:scale-[.98] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+              href={`${API_URL}/api/auth/google`}
+            >
+              <span aria-hidden="true" className="text-base font-bold text-[#4285f4]">G</span>
+              Continue with Google
+            </a>
+            <p className="mt-5 text-center text-xs text-violet-700 dark:text-violet-300 ">{authMode === "register" ? "Already have an account?" : "New to Bloom?"}{" "}<button onClick={() => { clearGoogleAuthError(); setAuthMode(authMode === "register" ? "login" : "register"); setRecaptchaToken(""); setRecaptchaResetVersion((version) => version + 1); setShowPassword(false); setAuthError(""); }}>{authMode === "register" ? "Sign in" : "Create an account"}</button></p>
             <p className="mt-5 text-center text-[11px] text-slate-400 ">Your finance data is private to your account.</p>
             {apiError && <button className="mt-3 rounded-lg bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 dark:bg-violet-950/50 dark:text-violet-200 " onClick={() => window.location.reload()}>Retry connection</button>}
           </motion.section>
@@ -1257,7 +1384,7 @@ export default function DashboardApp({ children }: { children: ReactNode }) {
                     <div className="mb-6 flex items-center gap-4 [&_h2]:font-semibold [&_p]:mt-1 [&_p]:text-xs [&_p]:text-slate-400 "><div className="grid size-16 place-items-center overflow-hidden rounded-full bg-violet-100 text-xl font-bold text-violet-700 [&_img]:size-full [&_img]:object-cover ">{profile.avatar ? <Image src={profile.avatar} alt={`${profile.name}'s profile picture`} width={63} height={63} unoptimized /> : initials(profile.name)}</div><div><h2>{profile.name}</h2><p>{profile.email}</p><span className="mt-2 inline-flex rounded-full bg-violet-50 px-2 py-1 text-[10px] font-medium text-violet-700 ">Personal account</span></div></div>
                     <form className="grid grid-cols-2 gap-5 [&_label]:grid [&_label]:gap-2 [&_label]:text-[10px] [&_label]:font-bold [&_label]:tracking-wide [&_label]:text-slate-500 [&_input]:min-w-0 [&_input]:rounded-lg [&_input]:border [&_input]:border-slate-200 [&_input]:bg-white [&_input]:px-3 [&_input]:py-2.5 [&_input]:text-sm [&_select]:rounded-lg [&_select]:border [&_select]:border-slate-200 [&_select]:bg-white [&_select]:px-3 [&_select]:py-2.5 [&_select]:text-sm dark:[&_input]:border-slate-700 dark:[&_input]:bg-slate-900 dark:[&_select]:border-slate-700 dark:[&_select]:bg-slate-900 max-[620px]:grid-cols-1 " onSubmit={saveProfile}>
                       <label>FULL NAME<input value={profile.name} onChange={(event) => setProfile({ ...profile, name: event.target.value })} required /></label>
-                      <label>EMAIL ADDRESS<input type="email" value={profile.email} readOnly /></label>
+                      <label>EMAIL ADDRESS<input key={profile.email} name="email" type="email" autoComplete="email" maxLength={254} defaultValue={profile.email} required /></label>
                       <label>PREFERRED CURRENCY<select value={profile.currency} onChange={(event) => setProfile({ ...profile, currency: event.target.value })}>{currencyOptions.map(([code, name]) => <option key={code} value={code}>{code} — {name}</option>)}</select></label>
                       <label>MONTHLY INCOME GOAL<input type="number" min="0" step="50" value={profile.monthlyIncome} onChange={(event) => setProfile({ ...profile, monthlyIncome: Number(event.target.value) })} /></label>
                       <div className="col-span-2 flex items-center justify-between gap-4 max-[620px]:col-span-1 max-[620px]:items-start max-[620px]:flex-col [&>span]:text-xs [&>span]:text-slate-400 "><span>Your profile is stored in your account.</span><button className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-violet-700 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-60 max-[620px]:min-h-9 max-[620px]:gap-1 max-[620px]:px-2.5 max-[620px]:text-[10px] " type="submit">Save changes</button></div>
