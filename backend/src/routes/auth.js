@@ -9,6 +9,7 @@ import mongoose from "mongoose";
 import Session from "../models/Session.js";
 import User from "../models/User.js";
 import { requireAuth, hashSessionToken } from "../middleware/requireAuth.js";
+import { createRateLimiter } from "../middleware/rateLimit.js";
 import { profileResponse } from "../utils/finance.js";
 
 const router = Router();
@@ -17,6 +18,7 @@ const sessionDurationMs = 1000 * 60 * 60 * 24 * 30;
 const cookieName = "bloom_session";
 const secureCookie = process.env.NODE_ENV === "production";
 const sameSite = secureCookie ? "None" : "Lax";
+const authRateLimit = createRateLimiter();
 
 function setSessionCookie(response, token) {
   response.setHeader(
@@ -55,7 +57,7 @@ async function verifyPassword(password, storedHash) {
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
 
-router.post("/register", async (request, response) => {
+router.post("/register", authRateLimit, async (request, response) => {
   const name = typeof request.body.name === "string" ? request.body.name.trim() : "";
   const email = typeof request.body.email === "string" ? request.body.email.trim().toLowerCase() : "";
   const password = typeof request.body.password === "string" ? request.body.password : "";
@@ -80,7 +82,7 @@ router.post("/register", async (request, response) => {
   return response.status(201).json({ user: profileResponse(user) });
 });
 
-router.post("/login", async (request, response) => {
+router.post("/login", authRateLimit, async (request, response) => {
   const email = typeof request.body.email === "string" ? request.body.email.trim().toLowerCase() : "";
   const password = typeof request.body.password === "string" ? request.body.password : "";
   const user = await User.findOne({ email }).select("+passwordHash");

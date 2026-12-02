@@ -55,6 +55,7 @@ Run these commands from their respective directories:
 ```sh
 # frontend
 npm run lint
+npm test
 npm run build
 
 # backend
@@ -69,6 +70,10 @@ Deploy the Next.js frontend to a host that supports Next.js and deploy the Expre
 - Backend `MONGODB_URI` as the production database connection string.
 - Backend `FRONTEND_ORIGIN` as the exact public frontend origin. Multiple comma-separated origins are supported.
 - Backend `NODE_ENV=production` and, if needed, `PORT` as required by the API host.
+
+Authentication endpoints are limited to 20 attempts per client IP every 15 minutes. This
+in-memory protection is suitable for a single API process; use a shared rate-limit store
+when deploying multiple API instances.
 
 The browser must be able to reach the API over HTTPS in production. The API uses credentialed requests and secure cookies in production, so configure the frontend origin and API host accordingly.
 
